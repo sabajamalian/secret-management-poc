@@ -1,0 +1,169 @@
+# Production Environment Deployment
+# Demonstrates advanced protection rules, required reviewers, and production secrets
+
+name: Deploy to Production
+
+on:
+  # Manual trigger only for production
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Version to deploy (e.g., v1.2.3)'
+        required: true
+        type: string
+      confirm:
+        description: 'Type "DEPLOY" to confirm production deployment'
+        required: true
+        type: string
+
+jobs:
+  validate:
+    name: Validate Deployment Request
+    runs-on: ubuntu-latest
+    steps:
+      - name: Validate confirmation
+        if: ${{ github.event.inputs.confirm != 'DEPLOY' }}
+        run: |
+          echo "❌ Deployment not confirmed. Please type 'DEPLOY' to confirm."
+          exit 1
+
+      - name: Validate version format
+        run: |
+          if [[ ! "${{ github.event.inputs.version }}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "❌ Invalid version format. Use semantic versioning (e.g., v1.2.3)"
+            exit 1
+          fi
+
+  deploy:
+    name: Deploy to Production
+    runs-on: ubuntu-latest
+    needs: validate
+    
+    # Production environment with strict protection rules
+    # Configure in GitHub: Settings → Environments → production
+    # - Required reviewers: team leads
+    # - Wait timer: 5 minutes
+    # - Deployment branches: main only
+    environment:
+      name: production
+      url: https://app.example.com
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.inputs.version }}
+
+      - name: Configure AWS Credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          # Production AWS credentials - highly restricted
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: us-east-1  # Production in different region
+
+      - name: Assume deployment role
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          # Use role assumption for additional security
+          role-to-assume: ${{ secrets.AWS_DEPLOY_ROLE_ARN }}
+          role-session-name: GitHubActionsDeployment
+          aws-region: us-east-1
+
+      - name: Create deployment record
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          echo "Creating deployment record for ${{ github.event.inputs.version }}"
+          # Create a GitHub deployment for tracking
+
+      - name: Backup database
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          BACKUP_BUCKET: ${{ secrets.BACKUP_S3_BUCKET }}
+        run: |
+          echo "Creating database backup before deployment..."
+          # pg_dump and upload to S3
+
+      - name: Run database migrations
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+        run: |
+          echo "Running production migrations..."
+          # python manage.py migrate --check
+          # python manage.py migrate
+
+      - name: Deploy to Production ECS
+        env:
+          # Production secrets
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          DATABASE_READ_REPLICA_URL: ${{ secrets.DATABASE_READ_REPLICA_URL }}
+          API_KEY: ${{ secrets.API_KEY }}
+          REDIS_URL: ${{ secrets.REDIS_URL }}
+          SECRET_KEY: ${{ secrets.SECRET_KEY }}
+          SENTRY_DSN: ${{ secrets.SENTRY_DSN }}
+          DATADOG_API_KEY: ${{ secrets.DATADOG_API_KEY }}
+          STRIPE_SECRET_KEY: ${{ secrets.STRIPE_SECRET_KEY }}
+          SENDGRID_API_KEY: ${{ secrets.SENDGRID_API_KEY }}
+          ENCRYPTION_KEY: ${{ secrets.ENCRYPTION_KEY }}
+          ENVIRONMENT: production
+          DEBUG: "false"
+          VERSION: ${{ github.event.inputs.version }}
+        run: |
+          echo "Deploying version $VERSION to production..."
+          ./scripts/deploy.sh production
+
+      - name: Verify deployment
+        env:
+          APP_URL: https://app.example.com
+          HEALTH_CHECK_TOKEN: ${{ secrets.HEALTH_CHECK_TOKEN }}
+        run: |
+          echo "Verifying production deployment..."
+          # Check health endpoints
+          # Verify version number
+          # Run critical path tests
+
+      - name: Notify success
+        if: success()
+        env:
+          SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
+          PAGERDUTY_KEY: ${{ secrets.PAGERDUTY_KEY }}
+        run: |
+          curl -X POST -H 'Content-type: application/json' \
+            --data "{\"text\":\"🚀 Production deployment successful! Version: ${{ github.event.inputs.version }}\"}" \
+            $SLACK_WEBHOOK_URL
+
+      - name: Notify failure
+        if: failure()
+        env:
+          SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
+          PAGERDUTY_KEY: ${{ secrets.PAGERDUTY_KEY }}
+        run: |
+          curl -X POST -H 'Content-type: application/json' \
+            --data "{\"text\":\"🚨 PRODUCTION DEPLOYMENT FAILED! Version: ${{ github.event.inputs.version }}\"}" \
+            $SLACK_WEBHOOK_URL
+          # Trigger PagerDuty incident
+
+  rollback:
+    name: Rollback (if needed)
+    runs-on: ubuntu-latest
+    needs: deploy
+    if: failure()
+    environment:
+      name: production
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Configure AWS Credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: us-east-1
+
+      - name: Initiate rollback
+        run: |
+          echo "⚠️ Deployment failed - initiating rollback..."
+          ./scripts/rollback.sh production

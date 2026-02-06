@@ -1,0 +1,122 @@
+# Azure Key Vault Integration Demo
+# Demonstrates fetching secrets from Azure Key Vault in GitHub Actions
+
+name: Deploy with Azure Key Vault
+
+on:
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: 'Environment to deploy to'
+        required: true
+        type: choice
+        options:
+          - development
+          - staging
+          - production
+
+jobs:
+  deploy:
+    name: Deploy with Key Vault Secrets
+    runs-on: ubuntu-latest
+    
+    environment: ${{ github.event.inputs.environment }}
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      # =================================================================
+      # Method 1: Azure Login with Service Principal (stored in GitHub Secrets)
+      # =================================================================
+      - name: Azure Login
+        uses: azure/login@v2
+        with:
+          # These credentials are stored as GitHub Secrets
+          # They grant access to Azure, including Key Vault
+          creds: ${{ secrets.AZURE_CREDENTIALS }}
+
+      # =================================================================
+      # Method 2: Azure Login with OIDC (Federated Identity - Recommended)
+      # =================================================================
+      # Uncomment this section to use OIDC instead of service principal
+      # - name: Azure Login with OIDC
+      #   uses: azure/login@v2
+      #   with:
+      #     client-id: ${{ secrets.AZURE_CLIENT_ID }}
+      #     tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+      #     subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+
+      # =================================================================
+      # Fetch secrets from Azure Key Vault
+      # =================================================================
+      - name: Get secrets from Azure Key Vault
+        uses: azure/get-keyvault-secrets@v1
+        with:
+          keyvault: ${{ vars.AZURE_KEYVAULT_NAME }}  # e.g., "myapp-kv-prod"
+          secrets: 'DatabaseConnectionString, ApiKey, RedisPassword, EncryptionKey'
+        id: keyvault-secrets
+
+      # =================================================================
+      # Alternative: Use Azure CLI to fetch secrets
+      # =================================================================
+      - name: Fetch secrets via Azure CLI
+        id: cli-secrets
+        run: |
+          # Fetch individual secrets
+          DB_URL=$(az keyvault secret show \
+            --vault-name "${{ vars.AZURE_KEYVAULT_NAME }}" \
+            --name "DatabaseConnectionString" \
+            --query "value" -o tsv)
+          
+          API_KEY=$(az keyvault secret show \
+            --vault-name "${{ vars.AZURE_KEYVAULT_NAME }}" \
+            --name "ApiKey" \
+            --query "value" -o tsv)
+          
+          # Mask secrets so they don't appear in logs
+          echo "::add-mask::$DB_URL"
+          echo "::add-mask::$API_KEY"
+          
+          # Set as environment variables for subsequent steps
+          echo "DATABASE_URL=$DB_URL" >> $GITHUB_ENV
+          echo "API_KEY=$API_KEY" >> $GITHUB_ENV
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Run application with Key Vault secrets
+        env:
+          # Secrets from the get-keyvault-secrets action are available as outputs
+          DATABASE_URL: ${{ steps.keyvault-secrets.outputs.DatabaseConnectionString }}
+          API_KEY: ${{ steps.keyvault-secrets.outputs.ApiKey }}
+          REDIS_PASSWORD: ${{ steps.keyvault-secrets.outputs.RedisPassword }}
+          ENCRYPTION_KEY: ${{ steps.keyvault-secrets.outputs.EncryptionKey }}
+          # Additional config
+          ENVIRONMENT: ${{ github.event.inputs.environment }}
+          AZURE_KEYVAULT_NAME: ${{ vars.AZURE_KEYVAULT_NAME }}
+        run: |
+          echo "Deploying with secrets from Azure Key Vault..."
+          python src/app.py
+
+      - name: Deploy application
+        env:
+          DATABASE_URL: ${{ steps.keyvault-secrets.outputs.DatabaseConnectionString }}
+          API_KEY: ${{ steps.keyvault-secrets.outputs.ApiKey }}
+          SECRET_KEY: ${{ steps.keyvault-secrets.outputs.EncryptionKey }}
+        run: |
+          ./scripts/deploy.sh ${{ github.event.inputs.environment }}
+
+      - name: Azure Logout
+        if: always()
+        run: |
+          az logout
+          az cache purge
+          az account clear

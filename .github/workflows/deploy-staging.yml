@@ -1,0 +1,85 @@
+# Staging Environment Deployment
+# Demonstrates environment protection rules and secrets
+
+name: Deploy to Staging
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  deploy:
+    name: Deploy to Staging
+    runs-on: ubuntu-latest
+    
+    # Specify the GitHub Environment with protection rules
+    environment:
+      name: staging
+      url: https://staging.example.com
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Configure AWS Credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          # Staging-specific AWS credentials
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: us-west-2
+
+      - name: Login to Amazon ECR
+        id: login-ecr
+        uses: aws-actions/amazon-ecr-login@v2
+
+      - name: Pull latest image
+        env:
+          ECR_REGISTRY: ${{ steps.login-ecr.outputs.registry }}
+          ECR_REPOSITORY: myapp
+        run: |
+          docker pull $ECR_REGISTRY/$ECR_REPOSITORY:${{ github.sha }}
+
+      - name: Run database migrations
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+        run: |
+          echo "Running migrations for staging..."
+          # Staging uses a separate database with its own credentials
+
+      - name: Deploy to ECS
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          API_KEY: ${{ secrets.API_KEY }}
+          REDIS_URL: ${{ secrets.REDIS_URL }}
+          SECRET_KEY: ${{ secrets.SECRET_KEY }}
+          SENTRY_DSN: ${{ secrets.SENTRY_DSN }}
+          ENVIRONMENT: staging
+          DEBUG: "false"
+        run: |
+          echo "Deploying to staging environment..."
+          ./scripts/deploy.sh staging
+
+      - name: Run integration tests
+        env:
+          APP_URL: https://staging.example.com
+          API_KEY: ${{ secrets.API_KEY }}
+        run: |
+          echo "Running integration tests..."
+          # pytest tests/integration/ -v
+
+      - name: Notify deployment
+        if: always()
+        env:
+          SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
+        run: |
+          if [ "${{ job.status }}" == "success" ]; then
+            curl -X POST -H 'Content-type: application/json' \
+              --data '{"text":"✅ Staging deployment successful!"}' \
+              $SLACK_WEBHOOK_URL || true
+          else
+            curl -X POST -H 'Content-type: application/json' \
+              --data '{"text":"❌ Staging deployment failed!"}' \
+              $SLACK_WEBHOOK_URL || true
+          fi

@@ -1,0 +1,80 @@
+# Development Environment Deployment
+# Demonstrates using environment-specific secrets
+
+name: Deploy to Development
+
+on:
+  push:
+    branches: [develop]
+  workflow_dispatch:
+
+jobs:
+  deploy:
+    name: Deploy to Development
+    runs-on: ubuntu-latest
+    
+    # Specify the GitHub Environment
+    # This grants access to environment-specific secrets
+    environment:
+      name: development
+      url: https://dev.example.com
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Configure AWS Credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          # Environment secrets - only available when running in 'development' environment
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: us-west-2
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Run database migrations
+        env:
+          # Environment secret for database connection
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+        run: |
+          echo "Running migrations for development..."
+          # python manage.py migrate
+
+      - name: Deploy application
+        env:
+          # Multiple environment secrets
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          API_KEY: ${{ secrets.API_KEY }}
+          REDIS_URL: ${{ secrets.REDIS_URL }}
+          SECRET_KEY: ${{ secrets.SECRET_KEY }}
+          ENVIRONMENT: development
+          DEBUG: "true"
+        run: |
+          echo "Deploying to development environment..."
+          ./scripts/deploy.sh development
+
+      - name: Notify deployment
+        if: success()
+        env:
+          SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
+        run: |
+          curl -X POST -H 'Content-type: application/json' \
+            --data '{"text":"✅ Development deployment successful!"}' \
+            $SLACK_WEBHOOK_URL || true
+
+      - name: Run smoke tests
+        env:
+          APP_URL: https://dev.example.com
+          TEST_API_KEY: ${{ secrets.API_KEY }}
+        run: |
+          echo "Running smoke tests against development..."
+          # python tests/smoke_tests.py
